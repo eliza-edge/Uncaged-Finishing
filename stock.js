@@ -98,12 +98,13 @@
     o.textures.forEach(t=>{ if(/^\s*fine ?grain\s*$/i.test(t.texture || '')) t.texture = 'Lenzo'; });
     o.bases = Array.isArray(o.bases) ? o.bases : [];
     o.forTags = Array.isArray(o.forTags) ? o.forTags : [];
+    o.partners = Array.isArray(o.partners) ? o.partners : [];   // finishing partner(s) that did the testing
     if(typeof o.order !== 'number') o.order = Date.now();
     return o;
   }
   function blankOffer(){
     return {id:uid(), color:'', material:'Signature', textures:[{texture:'Pebble', finish:'Satin'}], bases:[], hex:'#B9A58C',
-      pantone:'', forTags:[], availability:'', photosUrl:'', notes:'', inventoryName:'', devId:'',
+      pantone:'', forTags:[], partners:[], availability:'', photosUrl:'', notes:'', inventoryName:'', devId:'',
       ballyFlex:'', martindale:'', coatWeight:'', deltaE:'', L:'', a:'', b:'', order: Math.max(0, ...offers.map(o=>o.order||0)) + 1};
   }
 
@@ -332,6 +333,19 @@
     </div>`;
   }
 
+  // Finishing partners that did the testing. Set on the offering; one adopted
+  // from Partner Projects starts with that color's partner.
+  function partnersOf(o){
+    if(o.partners.length || o.partnersSet) return o.partners;
+    const c = o.devId && window.devData ? window.devData.byId(o.devId) : null;
+    return c && c.partner ? [c.partner] : [];
+  }
+  function knownPartners(extra){
+    const set = new Set(['Pearl','Bader', ...LG('partner', []), ...(extra || [])]);
+    if(window.devData) window.devData.colors().forEach(c=>c.partner && set.add(c.partner));
+    live().forEach(o=>o.partners.forEach(p=>set.add(p)));
+    return [...set].filter(Boolean).sort((a,b)=>a.localeCompare(b));
+  }
   function detailHTML(o){
     const av = availShort(o.availability);
     const tests = TEST_FIELDS.filter(f=>o[f.k]!=='' && o[f.k]!=null);
@@ -346,6 +360,7 @@
         ${row('Base', o.bases.map(esc).join(' + ') || '<span class="dv-muted">Not set</span>')}
         ${row('Textures', o.textures.map(t=>esc(texLabel(t))).join(', '))}
         ${row('For', o.forTags.map(esc).join(', '))}
+        ${row('Tested by', partnersOf(o).length ? partnersOf(o).map(esc).join(', ') : '<span class="dv-muted">Not set – add it with Edit</span>')}
         ${row('Availability', `<span class="so-av ${av.cls}"><span class="dot"></span>${esc(o.availability || 'Not set')}</span>`)}
         ${tests.length ? row('Test data', tests.map(f=>`${f.label} ${esc(o[f.k])}`).join(' · ')) : ''}
         ${row('Photos', o.photosUrl ? `<a href="${esc(o.photosUrl)}" target="_blank" rel="noopener">Open photos</a>` : '')}
@@ -509,7 +524,7 @@
   // A color approved in In Development becomes an offering, pre-filled from its final trial round.
   function adoptDev(c){
     const o = Object.assign(blankOffer(), {color:c.name, material:c.material||'Signature', hex:c.hex, pantone:c.pantone,
-      bases:c.bases.slice(), forTags:c.forTags.slice(), photosUrl:c.photosUrl||'', devId:c.id, availability:c.availability||'',
+      bases:c.bases.slice(), forTags:c.forTags.slice(), partners: c.partner ? [c.partner] : [], photosUrl:c.photosUrl||'', devId:c.id, availability:c.availability||'',
       textures:[{texture: parseTexture(c.texture).texture || 'Pebble', finish: c.finish==='Matte' ? 'Matte' : 'Satin'}]});
     const t = window.devData.finalShade(c);
     if(t) TEST_FIELDS.forEach(f=>{ o[f.k] = t[f.k] || ''; });
@@ -547,6 +562,12 @@
       readModal();
       if(b.dataset.tx === 'add') editing.textures.push({texture:'Pebble', finish:'Satin'});
       if(b.dataset.tx === 'del') editing.textures.splice(Number(b.dataset.i), 1);
+      fillModal();
+    });
+    el.addEventListener('change', e=>{
+      if(e.target.id !== 'soAddPartner' || !e.target.value || e.target.value === '__new__') return;
+      readModal();
+      if(!editing.partners.includes(e.target.value)) editing.partners.push(e.target.value);
       fillModal();
     });
     el.addEventListener('input', e=>{
@@ -590,6 +611,10 @@
         <div class="form-field"><label>For (brand or collection)</label><input id="soFor" value="${esc(o.forTags.join(', '))}" placeholder="Leave empty for general stock"></div>
         <div class="form-field"><label>Name in inventory sheet</label><input id="soInv" value="${esc(o.inventoryName)}" placeholder="Same as color name">
           <span class="dv-hint">Only if the sheet calls it something else</span></div>
+        <div class="form-field full"><label>Tested by (finishing partner)</label><div class="dv-checks so-partners">
+          ${knownPartners(partnersOf(o)).map(p=>`<label><input type="checkbox" class="soPartner" value="${esc(p)}" ${partnersOf(o).includes(p)?'checked':''}> ${esc(p)}</label>`).join('')}
+          <select id="soAddPartner" title="Add a partner that isn't listed" ${LA('partner','partner')}><option value="">+ Another partner…</option><option value="__new__">+ Add new…</option></select>
+        </div><span class="dv-hint">Tick every partner that tested it. For one that isn't listed, use the <b>+ Another partner…</b> list.</span></div>
         <div class="form-field full"><label>Availability</label><select id="soAvail" ${LA('availability','availability option')}>${LO('availability', AVAILABILITY, o.availability, 'Not set')}</select></div>
         ${TEST_FIELDS.map(f=>`<div class="form-field so-test"><label>${f.label}</label><input data-test="${f.k}" value="${esc(o[f.k])}"></div>`).join('')}
         <div class="form-field full"><label>Photos link (e.g. Dropbox)</label><input id="soPhotos" value="${esc(o.photosUrl)}" placeholder="https://"></div>
@@ -603,6 +628,7 @@
     o.forTags = v('soFor').split(',').map(s=>s.trim()).filter(Boolean);
     o.inventoryName = v('soInv').trim(); o.availability = v('soAvail'); o.photosUrl = v('soPhotos').trim(); o.notes = v('soNotes');
     o.bases = [...document.querySelectorAll('#soModal .soBase:checked')].map(x=>x.value);
+    if(document.querySelector('#soModal .so-partners')){ o.partners = [...document.querySelectorAll('#soModal .soPartner:checked')].map(x=>x.value); o.partnersSet = true; }
     o.textures = [...document.querySelectorAll('#soModal .so-texedit-row')].map(r=>({
       texture: r.querySelector('[data-k=texture]').value, finish: r.querySelector('[data-k=finish]').value}));
     document.querySelectorAll('#soModal [data-test]').forEach(inp=>{ o[inp.dataset.test] = inp.value.trim(); });
@@ -644,10 +670,10 @@
   // ---------- CSV export ----------
   function exportCsv(){
     const q = v => `"${String(v==null?'':v).replace(/"/g,'""')}"`;
-    const rows = [['Material','Color','Texture','Finish','Pantone','Base','For','Availability', ...(SHOW_STOCK ? ['Panels available','Sq ft available','To be inspected','Pending','Allocated'] : [])]];
+    const rows = [['Material','Color','Texture','Finish','Pantone','Base','For','Tested by','Availability', ...(SHOW_STOCK ? ['Panels available','Sq ft available','To be inspected','Pending','Allocated'] : [])]];
     live().sort((a,b)=>a.order-b.order).forEach(o=>o.textures.forEach(t=>{
       const s = stockFor(o,t) || {};
-      rows.push([o.material,o.color,t.texture,t.finish,o.pantone,o.bases.join(' + '),o.forTags.join('; '),o.availability,
+      rows.push([o.material,o.color,t.texture,t.finish,o.pantone,o.bases.join(' + '),o.forTags.join('; '),partnersOf(o).join('; '),o.availability,
         ...(SHOW_STOCK ? [s.available??'', s.sqftAvailable!=null?Math.round(s.sqftAvailable):'', s.tbi??'', s.pending??'', s.allocated??''] : [])]);
     }));
     const a = document.createElement('a');

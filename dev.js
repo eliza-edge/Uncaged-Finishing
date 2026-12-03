@@ -98,6 +98,9 @@
   const DONE_STAGES = ['final','failed_stopped'];
   // Textures match Stock Offerings and the inventory sheet (Freeport = Lenzo, formerly called Fine Grain; Denver = Pebble).
   const DEV_TEXTURES = ['Lenzo','Pebble','Nappa'];
+  // Forecasted orders (per color) and the base material needs summary are hidden
+  // for now. Saved forecasts are kept; set this to true to show them again.
+  const SHOW_FORECAST = false;
   // Fine Grain was renamed Lenzo; older records are shown and saved with the new name.
   const renameTexture = t => /^\s*fine ?grain\s*$/i.test(t || '') ? 'Lenzo' : t;
   const SQFT_PER_YARD = 12.5;   // the Vault's rule: 1 usable yd ≈ 0.5 panel ≈ 12.5 sq ft
@@ -241,12 +244,14 @@
     if(c.texture) c.texture = renameTexture(c.texture);
     if(isJob(c)){
       c.steps = []; c.v = 2; c.stage = 'job'; c.status = c.status || 'Not started';
+      if(!c.dueDate && c.receiveDate) c.dueDate = c.receiveDate;   // one date now: estimated completion
       if(typeof c.order !== 'number') c.order = Date.now();
       return c;
     }
     if(c.v !== 2) migrate(c);
     c.steps.forEach(s=>{
       if(!s.id) s.id = uid(); if(!s.phase) s.phase = phaseOf(s); if(!s.type) s.type = guessType(s.activity);
+      if(!s.end && s.receiveDate) s.end = s.receiveDate;   // trial rounds' "Receive by" became the estimated completion date
       if(s.owner === 'Uncaged') s.owner = 'In-house';
       // A description that only repeats the step name (including the old names) is dropped.
       if(s.activity && [typeDef(s.type).label, 'Uncaged testing', 'Ship samples to Uncaged'].some(l=>same(s.activity, l))) s.activity = '';
@@ -450,7 +455,7 @@
       case 'base':     return [c.bases.join(' + '), c.texture].filter(Boolean).join(' ').toLowerCase();
       case 'stage':    return isJob(c) ? 100 + STEP_STATUSES.indexOf(c.status) : STAGES.findIndex(x=>x.key===c.stage);
       case 'progress': { if(isJob(c)) return (c.jobType||'').toLowerCase(); const s = currentStep(c); return s ? String(maxRound(c)).padStart(3,'0') + String(STEP_TYPES.findIndex(t=>t.key===s.type)).padStart(2,'0') : ''; }
-      case 'job':      { const t = isJob(c) ? c : latestTrialOf(c); return (t && t.receiveDate) || ''; }
+      case 'job':      { if(isJob(c)) return c.dueDate || ''; const st = estStep(c); return (st && st.end) || ''; }
       case 'forecast': return c.forecastQuarter ? c.forecastQuarter + ' ' + String(Number(c.forecastSqft)||0).padStart(9,'0') : (Number(c.forecastSqft) ? '~' + String(Number(c.forecastSqft)).padStart(9,'0') : '');
     }
     return '';
@@ -554,7 +559,7 @@
   }
   function tableHTML(gs){
     const cols = [['','#'],['color','Color / job'],['partner','Partner'],['stage','Stage'],['project','Project'],['base','Base &amp; texture'],
-      ['progress','Progress'],['job','Quantity &amp; dates'],['forecast','Forecasted order'],['','']];
+      ['progress','Progress'],['job','Quantity &amp; dates'], ...(SHOW_FORECAST ? [['forecast','Forecasted order']] : []), ['','']];
     const vis = visibleIds();
     const allOn = vis.length && vis.every(id=>selected.has(id));
     const head = cols.map(([k,h])=>{
@@ -571,7 +576,7 @@
       return `${name ? `<tr class="dt-group"><td colspan="${cols.length}">${esc(name)} <span class="dv-count">${list.length}</span>
           ${copy ? `<button class="linkish dt-copy" data-act="copy" data-p="${esc(partner)}" title="Copy ${esc(partner)}'s numbered list to paste into an email or message">Copy ${esc(partner)}'s list</button>` : ''}</td></tr>` : ''}
       ${sortRows(list).map(c=>rowHTML(c, name, nums.get(c.id), movable && isOpen(c))).join('')}`; }).join('');
-    return `${forecastHTML()}
+    return `${SHOW_FORECAST ? forecastHTML() : ''}
       ${movable ? '' : `<p class="dv-hint dt-orderhint">To change a partner's priority order, group by <b>Partner</b>${ui.sortKey ? ' and turn off column sorting' : ''}.</p>`}
       <div class="dt-wrap"><table class="dt">
       <thead><tr>${head}</tr></thead>
@@ -620,7 +625,7 @@
       <span class="dt-prog-round">Round ${cur.round || 1}${maxRound(c) > (cur.round||1) ? ` <span class="dv-muted">of ${maxRound(c)}</span>` : ''}</span>
       <span class="dt-prog-step">${esc(stepLabel(cur))}${cur.activity ? `<span class="dt-prog-detail">${esc(cur.activity)}</span>` : ''}</span>
       <span class="dt-prog-meta"><span class="dt-pill ${stCls}">${esc(cur.status)}</span>
-        ${cur.start||cur.end ? `<span class="${late?'dt-late':'dv-muted'}">${esc(fmt(cur.start)||'?')} – ${esc(fmt(cur.end)||'…')}</span>` : ''}</span>
+        ${cur.start||cur.end ? `<span class="${late?'dt-late':'dv-muted'}">${cur.start && cur.end ? `${esc(fmt(cur.start))} – ${esc(fmt(cur.end))}` : cur.end ? `Est. ${esc(fmt(cur.end))}` : `From ${esc(fmt(cur.start))}`}</span>` : ''}</span>
     </button>`;
   }
 
@@ -629,18 +634,21 @@
     return `<td class="dt-rank">${movable ? `<span class="dt-handle" title="Drag to reorder">⠿</span>` : ''}<b title="${esc((c.partner||'No partner')+'’s priority #'+num)}">${num}</b>
       ${movable ? `<span class="dt-move"><button class="icon-btn" data-act="up" data-c="${c.id}" title="Move up">↑</button><button class="icon-btn" data-act="down" data-c="${c.id}" title="Move down">↓</button></span>` : ''}</td>`;
   }
-  // Quantity and dates: a color's come from its latest trial round (the partner's
-  // job), so they are the same here and in the Progress pop-up.
+  // Quantity and dates. Quantity is the latest trial round's. "Est. completion"
+  // is the due date of the step shown in Progress (the one in progress), so the
+  // two always show the same date; for a partner job it is the job's own date.
+  function estStep(c){ return isJob(c) ? null : currentStep(c); }
   function jobCell(c, fk){
     const t = isJob(c) ? c : latestTrialOf(c);
-    const done = isJob(c) ? jobDone(c) : !!(t && t.status === 'Complete');
-    const rcv = t ? t.receiveDate : '';   // the due date stays in the Progress pop-up / job pop-up
+    const st = estStep(c);
+    const est = isJob(c) ? c.dueDate : (st ? st.end : '');
+    const done = isJob(c) ? jobDone(c) : !!(st && st.status === 'Complete');
     const late = d => d && pd(d) < today() && !done ? 'late' : '';
-    const tip = isJob(c) ? '' : (t ? `From trial round ${t.round}` : 'Fills in a new trial round');
-    return `<td class="dt-job" title="${esc(tip)}">
-      <div class="dt-job-qty"><input type="number" min="0" step="1" placeholder="Qty" value="${esc(t ? t.qty : '')}" data-c="${c.id}" data-f="jobQty" data-fk="${esc(fk)}|jq">
+    const tip = isJob(c) ? '' : (st ? `Est. completion of “${stepLabel(st)}” (round ${st.round}), the step shown in Progress` : 'Add a step in Progress first');
+    return `<td class="dt-job">
+      <div class="dt-job-qty" title="${isJob(c) ? '' : esc(t ? `Quantity for trial round ${t.round}` : 'Fills in a new trial round')}"><input type="number" min="0" step="1" placeholder="Qty" value="${esc(t ? t.qty : '')}" data-c="${c.id}" data-f="jobQty" data-fk="${esc(fk)}|jq">
         <select data-c="${c.id}" data-f="jobUnit" data-fk="${esc(fk)}|ju" ${LA('unit','unit')}>${LO('unit', UNITS, (t && t.unit) || 'A4s', null)}</select></div>
-      <label class="dt-job-date ${late(rcv)}">Receive by<input type="date" value="${esc(rcv||'')}" data-c="${c.id}" data-f="jobReceive" data-fk="${esc(fk)}|jr"></label>
+      <label class="dt-job-date ${late(est)}" title="${esc(tip)}">Est. completion<input type="date" value="${esc(est||'')}" data-c="${c.id}" data-f="jobEst" data-fk="${esc(fk)}|je" ${!isJob(c) && !st ? 'disabled' : ''}></label>
       <label class="dt-job-date">Brand target<input type="date" value="${esc(c.brandTarget||'')}" data-c="${c.id}" data-f="brandTarget" data-fk="${esc(fk)}|bt"></label>
     </td>`;
   }
@@ -662,7 +670,7 @@
       <td><select class="dt-jobtype ${c.jobType ? '' : 'unset'}" data-c="${c.id}" data-f="jobType" data-fk="${esc(fk)}|jt" ${LA('job','job type')}>${LO('job', JOBS, c.jobType, 'Job type?')}</select>
         ${c.notes ? `<div class="dv-muted dt-jobnote">${esc(c.notes)}</div>` : ''}</td>
       ${jobCell(c, fk)}
-      <td><span class="dv-muted">—</span></td>
+      ${SHOW_FORECAST ? `<td><span class="dv-muted">—</span></td>` : ''}
       <td><button class="icon-btn" data-act="edit" data-c="${c.id}" title="Edit job">✎</button></td>
     </tr>`;
   }
@@ -690,11 +698,11 @@
         ${[c.material, c.finish].filter(Boolean).length ? `<div class="dv-muted">${esc([c.material, c.finish].filter(Boolean).join(' · '))}</div>` : ''}</td>
       <td class="dt-progcell">${progressHTML(c)}</td>
       ${jobCell(c, fk)}
-      <td class="dt-fc">
+      ${SHOW_FORECAST ? `<td class="dt-fc">
         <div class="dt-fc-row"><input type="number" min="0" step="10" inputmode="numeric" placeholder="—" value="${esc(c.forecastSqft||'')}" data-c="${c.id}" data-f="forecastSqft" data-fk="${esc(fk)}|fsq" title="Forecasted order, sq ft"><span class="dv-muted">sq ft</span></div>
         <select data-c="${c.id}" data-f="forecastQuarter" data-fk="${esc(fk)}|fq" title="Quarter of the forecasted order" class="${c.forecastQuarter ? '' : 'unset'}">
           <option value="">Quarter?</option>${quarterOptions(c.forecastQuarter).map(q=>`<option ${c.forecastQuarter===q?'selected':''}>${q}</option>`).join('')}
-        </select></td>
+        </select></td>` : ''}
       <td><button class="icon-btn" data-act="edit" data-c="${c.id}" title="Edit color details">✎</button></td>
     </tr>`;
   }
@@ -710,7 +718,7 @@
           <select id="dvBulkStage" title="Stage"><option value="">Stage…</option>${STAGES.map(s=>`<option value="${s.key}">${esc(s.label)}</option>`).join('')}</select>
           <input id="dvBulkPartner" list="dvPartnerListBulk" placeholder="Partner…" title="Partner"><datalist id="dvPartnerListBulk">${allPartners().map(p=>`<option value="${esc(p)}">`).join('')}</datalist>
           <select id="dvBulkTexture" title="Texture" ${LA('texture','texture')}>${LO('texture', DEV_TEXTURES, '', 'Texture…')}</select>
-          <select id="dvBulkQuarter" title="Forecast quarter"><option value="">Forecast quarter…</option>${quarterOptions().map(q=>`<option>${q}</option>`).join('')}</select>
+          <select id="dvBulkQuarter" title="Forecast quarter" ${SHOW_FORECAST ? '' : 'hidden'}><option value="">Forecast quarter…</option>${quarterOptions().map(q=>`<option>${q}</option>`).join('')}</select>
           <button class="btn" data-act="bulkSet">Apply</button>
         </span>
         <button class="btn secondary" data-act="clearSel">Clear selection</button>
@@ -742,11 +750,18 @@
     if(act === 'selectAll'){ visibleIds().forEach(id=> el.checked ? selected.add(id) : selected.delete(id)); return render(); }
     const c = byId(el.dataset.c); const f = el.dataset.f;
     if(!c || !f) return;
-    if(['jobQty','jobUnit','jobDue','jobReceive'].includes(f)){
+    if(f === 'jobEst'){
+      const st = isJob(c) ? c : estStep(c);
+      if(!st) return;
+      st[isJob(c) ? 'dueDate' : 'end'] = el.value;
+      saveQuietly(c);
+      return setTimeout(render, 0);
+    }
+    if(['jobQty','jobUnit'].includes(f)){
       let v = el.value.trim();
       if(f === 'jobQty') v = v === '' ? '' : String(Math.max(0, Number(v) || 0));
       const t = isJob(c) ? c : (latestTrialOf(c) || newTrial(c));
-      t[{jobQty:'qty', jobUnit:'unit', jobDue: isJob(c) ? 'dueDate' : 'end', jobReceive:'receiveDate'}[f]] = v;
+      t[{jobQty:'qty', jobUnit:'unit'}[f]] = v;
       saveQuietly(c);
       return setTimeout(render, 0);
     }
@@ -833,7 +848,7 @@
   async function bulkSet(root){
     const v = id => root.querySelector('#' + id).value.trim();
     const vals = {stage:v('dvBulkStage'), partner:v('dvBulkPartner'), texture:v('dvBulkTexture'), forecastQuarter:v('dvBulkQuarter')};
-    if(!Object.values(vals).some(Boolean)) return alert('Choose a stage, partner, texture or forecast quarter to apply.');
+    if(!Object.values(vals).some(Boolean)) return alert(SHOW_FORECAST ? 'Choose a stage, partner, texture or forecast quarter to apply.' : 'Choose a stage, partner or texture to apply.');
     const list = selectedColors();
     for(const c of list){
       if(vals.partner && vals.partner !== c.partner) c.rank = nextRank();   // joins the bottom of the new partner's list
@@ -906,8 +921,8 @@
       const finish = [c.material, c.finish, c.texture].filter(Boolean).join(' ');
       const what = isJob(c) ? [c.forTags.join(', '), c.name, c.color, finish, c.jobType] : [c.forTags.join(', '), c.name, finish, currentStep(c) ? stepLabel(currentStep(c)) : ''];
       const qty = t && Number(t.qty) ? `${Number(t.qty).toLocaleString('en-US')} ${t.unit || ''}`.trim() : '';
-      const due = t ? (isJob(c) ? t.dueDate : t.end) : '';
-      const dates = [due ? `due ${fmt(due)}` : '', t && t.receiveDate ? `receive by ${fmt(t.receiveDate)}` : '', c.brandTarget ? `brand target ${fmt(c.brandTarget)}` : ''].filter(Boolean).join(', ');
+      const st = estStep(c), due = isJob(c) ? c.dueDate : (st ? st.end : '');
+      const dates = [due ? `est. completion ${fmt(due)}` : '', c.brandTarget ? `brand target ${fmt(c.brandTarget)}` : ''].filter(Boolean).join(', ');
       const note = isJob(c) ? c.notes : '';
       return `${i+1}. ${what.filter(Boolean).join(' – ')}${qty ? ` (${qty})` : ''}${dates ? ` – ${dates}` : ''}${note ? ` – ${note}` : ''}`;
     });
@@ -1024,7 +1039,7 @@
             <input data-k="activity" class="st-label" value="${esc(s.activity)}" placeholder="Details (optional)">
             <input data-k="owner" list="dvOwnerListSt" value="${esc(s.owner)}" placeholder="Who" class="st-owner">
             <label class="st-date">Start<input data-k="start" type="date" value="${esc(s.start)}"></label>
-            <label class="st-date">Due<input data-k="end" type="date" value="${esc(s.end)}"></label>
+            <label class="st-date" title="Shown as Est. completion on the list while this step is in progress">Est. completion<input data-k="end" type="date" value="${esc(s.end)}"></label>
             <select data-k="status" class="st-status st-${esc((s.status||'').replace(/\s+/g,'-').toLowerCase())}" ${LA('stepStatus','status')}>${LO('stepStatus', STEP_STATUSES, s.status, null)}</select>
             <span class="st-btns">
               <button class="icon-btn" data-st="up" data-id="${s.id}" title="Move up" ${i===0?'disabled':''}>↑</button>
@@ -1034,8 +1049,7 @@
           ${t.job ? `<div class="st-line st-job">
             <label>Quantity <input data-k="qty" type="number" min="0" step="1" value="${esc(s.qty)}" class="st-qty"></label>
             <select data-k="unit" ${LA('unit','unit')}>${LO('unit', UNITS, s.unit || 'A4s', null)}</select>
-            <label class="st-date">Receive by<input data-k="receiveDate" type="date" value="${esc(s.receiveDate)}"></label>
-            ${latestTrialOf(c) && latestTrialOf(c).id === s.id ? `<span class="st-linked">Also shown on the Partner Projects list</span>` : ''}
+            ${latestTrialOf(c) && latestTrialOf(c).id === s.id ? `<span class="st-linked">Quantity also shown on the list</span>` : ''}
           </div>` : ''}
           <div class="st-line st-sub">
             ${t.result ? `<label>Result <select data-k="result" class="st-res ${esc(s.result||'pending')}">${RESULTS.map(r=>`<option value="${r.key}" ${(s.result||'')===r.key?'selected':''}>${r.label}</option>`).join('')}</select></label>` : ''}
@@ -1051,7 +1065,7 @@
         <span class="dv-muted">Add a step:</span>
         ${['color_match','trial','ship_in','testing','ship_brand','brand'].map(k=>`<button class="btn secondary" data-st="add" data-type="${k}">+ ${typeDef(k).label}</button>`).join('')}
       </div>
-      <p class="dv-hint">A <b>Trial round</b> is one shade attempt and starts a new round; its quantity and receive-by date show in the list's <b>Quantity &amp; dates</b> column, and can be changed in either place. Setting a <b>Brand review</b> to <b>Approved</b> makes the latest trial the final shade and moves the color to Stock Offerings. <b>Changes requested</b> sends it back to coating trial and adds the next trial round.</p>
+      <p class="dv-hint">A <b>Trial round</b> is one shade attempt and starts a new round; its quantity shows in the list's <b>Quantity &amp; dates</b> column. The <b>Est. completion</b> date of the step in progress shows there too, and can be changed in either place. Setting a <b>Brand review</b> to <b>Approved</b> makes the latest trial the final shade and moves the color to Stock Offerings. <b>Changes requested</b> sends it back to coating trial and adds the next trial round.</p>
       ${prod ? `<p class="dv-muted dv-prod-note">${prod} brand / production step${prod===1?'':'s'} (purchase order, production run) saved for a future Production tab.</p>` : ''}`;
   }
   function readSteps(){
@@ -1188,8 +1202,8 @@
           <label class="dv-inline" style="margin-top:6px"><input type="checkbox" id="dvApproved" ${c.approvedStock?'checked':''}> Also approved for our stock (shows on Stock Offerings)</label></div>
         <div class="form-field"><label>Brand target date</label><input id="dvBrandTarget" type="date" value="${esc(c.brandTarget||'')}"><span class="dv-hint">Also in the Quantity &amp; dates column</span></div>
         <div class="form-field"></div>
-        <div class="form-field"><label>Forecasted order (sq ft)</label><input id="dvFcSqft" type="number" min="0" step="10" value="${esc(c.forecastSqft||'')}"></div>
-        <div class="form-field"><label>Forecasted order quarter</label><select id="dvFcQ"><option value="">Not set</option>${quarterOptions(c.forecastQuarter).map(q=>`<option ${c.forecastQuarter===q?'selected':''}>${q}</option>`).join('')}</select></div>
+        ${SHOW_FORECAST ? `<div class="form-field"><label>Forecasted order (sq ft)</label><input id="dvFcSqft" type="number" min="0" step="10" value="${esc(c.forecastSqft||'')}"></div>
+        <div class="form-field"><label>Forecasted order quarter</label><select id="dvFcQ"><option value="">Not set</option>${quarterOptions(c.forecastQuarter).map(q=>`<option ${c.forecastQuarter===q?'selected':''}>${q}</option>`).join('')}</select></div>` : ''}
         <div class="form-field full"><label>Availability</label><select id="dvAvail" ${LA('availability','availability option')}>${LO('availability', AVAILABILITY, c.availability, 'Not set')}</select></div>
         <div class="form-field full"><label>Photos link (e.g. Dropbox)</label><input id="dvPhotos" value="${esc(c.photosUrl)}" placeholder="https://"></div>
         <div class="form-field full"><label>Notes</label><textarea id="dvNotes" rows="2">${esc(c.notes)}</textarea></div>
@@ -1208,7 +1222,7 @@
     c.forTags = v('dvFor').split(',').map(s=>s.trim()).filter(Boolean);
     c.material = v('dvMaterial'); c.finish = v('dvFinish'); c.baseForm = v('dvBaseForm');
     c.bases = [...document.querySelectorAll('#dvModal .dvBase:checked')].map(x=>x.value);
-    c.forecastSqft = v('dvFcSqft') === '' ? '' : String(Math.max(0, Math.round(Number(v('dvFcSqft'))) || 0)); c.forecastQuarter = v('dvFcQ');
+    if(SHOW_FORECAST){ c.forecastSqft = v('dvFcSqft') === '' ? '' : String(Math.max(0, Math.round(Number(v('dvFcSqft'))) || 0)); c.forecastQuarter = v('dvFcQ'); }   // hidden: keep what's saved
     c.texture = v('dvTexture').trim(); c.partner = v('dvPartner').trim(); c.stage = v('dvStage'); c.brandTarget = v('dvBrandTarget'); c.approvedStock = !!(document.getElementById('dvApproved')||{}).checked;
     c.availability = v('dvAvail'); c.photosUrl = v('dvPhotos').trim(); c.notes = v('dvNotes');
   }
@@ -1302,8 +1316,7 @@
         <div class="form-field"><label>Texture</label><select id="djTexture" ${LA('texture','texture')}>${LO('texture', DEV_TEXTURES, j.texture, 'Not set')}</select></div>
         <div class="form-field"><label>Quantity</label><div class="hex-row"><input id="djQty" type="number" min="0" step="1" value="${esc(j.qty)}">
           <select id="djUnit" ${LA('unit','unit')}>${LO('unit', UNITS, j.unit || 'A4s', null)}</select></div></div>
-        <div class="form-field"><label>Due</label><input id="djDue" type="date" value="${esc(j.dueDate)}"></div>
-        <div class="form-field"><label>Receive by</label><input id="djReceive" type="date" value="${esc(j.receiveDate)}"></div>
+        <div class="form-field"><label>Est. completion</label><input id="djDue" type="date" value="${esc(j.dueDate)}"></div>
         <div class="form-field"><label>Brand target date</label><input id="djTarget" type="date" value="${esc(j.brandTarget)}"></div>
         <div class="form-field full"><label>Notes</label><textarea id="djNotes" rows="2">${esc(j.notes)}</textarea></div>
       </div>`;
@@ -1333,7 +1346,7 @@
     j.partner = v('djPartner').trim(); j.forTags = v('djFor').split(',').map(x=>x.trim()).filter(Boolean);
     j.jobType = v('djType'); j.material = v('djMaterial'); j.finish = v('djFinish'); j.texture = v('djTexture');
     j.qty = v('djQty') === '' ? '' : String(Math.max(0, Number(v('djQty')) || 0)); j.unit = v('djUnit');
-    j.dueDate = v('djDue'); j.receiveDate = v('djReceive'); j.brandTarget = v('djTarget'); j.notes = v('djNotes');
+    j.dueDate = v('djDue'); j.brandTarget = v('djTarget'); j.notes = v('djNotes');
     const wasDone = before ? jobDone(before) : false;
     j.status = v('djStatus');
     if(!j.name) return alert('Say what the job is.');

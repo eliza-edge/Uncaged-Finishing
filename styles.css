@@ -871,3 +871,5 @@
   .st-res.done{color:#3E6B3E;font-weight:600;}
   .st-date input{width:132px;}
   #djColor{flex:1 1 auto;}
+  .so-partners{align-items:center;}
+  .so-partners select{font:inherit;font-size:12.5px;padding:3px 6px;border:1px dashed var(--line);border-radius:6px;background:var(--card);color:var(--ink-soft);}
