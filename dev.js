@@ -292,7 +292,8 @@
     if(isJob(c) || ['final','failed_stopped'].includes(c.stage)) return null;
     const rd = rdSteps(c);
     const active = s => s.status==='In progress' || s.status==='At risk';
-    const counts = s => active(s) || (s.status==='Complete' && typeDef(s.type).result && s.result);
+    const isBrand = s => s.type === 'brand' || s.type === 'ship_brand';
+    const counts = s => active(s) || (s.status==='Complete' && ((typeDef(s.type).result && s.result) || isBrand(s)));
     const old = id => before && before.steps.find(x=>x.id===id);
     const touched = rd.filter(s=>{ const o = old(s.id); return !o || o.status !== s.status || (o.result||'') !== (s.result||''); });
     const cur = touched.filter(counts).pop() || rd.filter(counts).pop();
@@ -304,6 +305,7 @@
         return rd.slice(0, rd.indexOf(cur)).some(s=>s.result==='fail') ? 'failed_retrying' : 'coating_trial';
       return null;                                   // Other / custom steps don't change the stage
     }
+    if(isBrand(cur)) return 'brand_review';           // sent to / reviewed by the brand, no decision recorded
     if(cur.result === 'fail') return 'failed_retrying';
     if(cur.type === 'testing' && cur.result === 'pass') return 'passed';
     return null;
@@ -358,6 +360,7 @@
       colors = recs.filter(Boolean).map(normalize);
       await movePriorities();
       await fillRanks();
+      await syncAllStages();
       loaded = true;
     } catch(e){
       loadError = 'Couldn’t load colors in development (' + (e.message||e) + '). Reload to try again.';
@@ -407,6 +410,13 @@
         await window.storage.set('prio-' + r.id, JSON.stringify(r));
       } catch(e){ console.error('Moving a priority failed', e); }
     }
+  }
+  // Every color's stage is lined up with its Progress when the list loads, so
+  // colors whose steps were set before the stage followed Progress catch up.
+  // On hold, Approved – final and Failed – no more trials are left as set.
+  async function syncAllStages(){
+    const changed = live().filter(c=>!isJob(c) && c.stage !== 'on_hold' && syncStage(c, null));
+    await Promise.all(changed.map(c=>save(c).catch(e=>console.error(e))));
   }
   // Open work without a priority yet goes to the bottom of its partner's list.
   async function fillRanks(){
