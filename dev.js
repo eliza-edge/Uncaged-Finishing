@@ -276,9 +276,14 @@
   }
   function maxRound(c){ return rdSteps(c).reduce((m,s)=>Math.max(m, Number(s.round)||0), 0); }
   function trialCount(c){ return rdSteps(c).filter(s=>s.type==='trial').length; }
+  // A step has begun when it's In progress / At risk, or when it hasn't been
+  // marked yet but its start date has arrived (so starting the next step on its
+  // date is enough; nobody has to flip the old one first).
+  const stepActive = s => s.status==='In progress' || s.status==='At risk';
+  const stepBegun = s => stepActive(s) || ((!s.status || s.status==='Not started' || s.status==='TBD') && !!pd(s.start) && pd(s.start) <= today());
   function currentStep(c){
     const st = rdSteps(c);
-    return st.find(s=>s.status==='In progress' || s.status==='At risk') ||
+    return st.filter(stepBegun).pop() ||
            st.find(s=>s.status==='Not started' || s.status==='TBD') || st[st.length-1];
   }
   // The stage follows Progress. The furthest-along step that is In progress (or
@@ -291,7 +296,7 @@
   function stageFromSteps(c, before){
     if(isJob(c) || ['final','failed_stopped'].includes(c.stage)) return null;
     const rd = rdSteps(c);
-    const active = s => s.status==='In progress' || s.status==='At risk';
+    const active = stepBegun;
     const isBrand = s => s.type === 'brand' || s.type === 'ship_brand';
     const counts = s => active(s) || (s.status==='Complete' && ((typeDef(s.type).result && s.result) || isBrand(s)));
     const old = id => before && before.steps.find(x=>x.id===id);
@@ -630,11 +635,12 @@
     const st = rdSteps(c), cur = currentStep(c);
     if(!st.length) return `<button class="dt-prog empty" data-act="steps" data-c="${c.id}">No steps yet <span class="dt-prog-add">+ Add</span></button>`;
     const late = cur && cur.end && pd(cur.end) < today() && cur.status !== 'Complete';
-    const stCls = cur.status==='Complete' ? 'ok' : cur.status==='At risk' ? 'bad' : cur.status==='In progress' ? 'wait' : 'none';
+    const shown = stepBegun(cur) && !stepActive(cur) ? 'Started' : cur.status;
+    const stCls = cur.status==='Complete' ? 'ok' : cur.status==='At risk' ? 'bad' : shown==='In progress' || shown==='Started' ? 'wait' : 'none';
     return `<button class="dt-prog" data-act="steps" data-c="${c.id}" title="Open all ${st.length} steps">
       <span class="dt-prog-round">Round ${cur.round || 1}${maxRound(c) > (cur.round||1) ? ` <span class="dv-muted">of ${maxRound(c)}</span>` : ''}</span>
       <span class="dt-prog-step">${esc(stepLabel(cur))}${cur.activity ? `<span class="dt-prog-detail">${esc(cur.activity)}</span>` : ''}</span>
-      <span class="dt-prog-meta"><span class="dt-pill ${stCls}">${esc(cur.status)}</span>
+      <span class="dt-prog-meta"><span class="dt-pill ${stCls}">${esc(shown)}</span>
         ${cur.start||cur.end ? `<span class="${late?'dt-late':'dv-muted'}">${cur.start && cur.end ? `${esc(fmt(cur.start))} – ${esc(fmt(cur.end))}` : cur.end ? `Est. ${esc(fmt(cur.end))}` : `From ${esc(fmt(cur.start))}`}</span>` : ''}</span>
     </button>`;
   }
@@ -1003,6 +1009,18 @@
     document.body.appendChild(el);
     el.querySelector('#dvStepsCancel').addEventListener('click', ()=>{ el.classList.remove('open'); stepEdit = null; });
     el.querySelector('#dvStepsSave').addEventListener('click', saveSteps);
+    // Picking a result finishes that step; starting a step finishes the ones before it.
+    el.addEventListener('change', e=>{
+      const k = e.target.dataset && e.target.dataset.k;
+      if(!stepEdit || !['status','result','start'].includes(k)) return;
+      readSteps();
+      const rd = rdSteps(stepEdit), row = e.target.closest('.st-row');
+      const s = row && rd.find(x=>x.id===row.dataset.id); if(!s) return;
+      if(k === 'result' && s.result) s.status = 'Complete';
+      if(stepBegun(s) && s.status !== 'Complete')
+        rd.slice(0, rd.indexOf(s)).forEach(p=>{ if(stepActive(p)) p.status = 'Complete'; });
+      fillSteps();
+    });
     el.addEventListener('click', e=>{
       if(e.target === el){ el.classList.remove('open'); stepEdit = null; return; }
       const b = e.target.closest('[data-st]'); if(!b) return;
