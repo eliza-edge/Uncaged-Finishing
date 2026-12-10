@@ -26,7 +26,9 @@
   const SNAP_KEY = 'stockSnapshot';
   const SETTINGS_KEY = 'stockSettings';
   const TEXTURES = ['Lenzo','Pebble','Nappa'];
-  const FINISHES = ['Satin','Matte'];
+  const FINISHES = ['Satin','Matte','Gloss','High Gloss'];
+  // Availability is hidden for now (kept on each offering, just not shown or edited).
+  const SHOW_AVAIL = false;
   const MATERIALS = ['Signature','Luxe'];
   const AVAILABILITY = [
     'Full scale material / panels available',
@@ -99,6 +101,7 @@
     o.bases = Array.isArray(o.bases) ? o.bases : [];
     o.forTags = Array.isArray(o.forTags) ? o.forTags : [];
     o.partners = Array.isArray(o.partners) ? o.partners : [];   // finishing partner(s) that did the testing
+    if(!Array.isArray(o.finishes)) o.finishes = finishesOf(o);   // finishes now belong to the color; textures to the base
     if(typeof o.order !== 'number') o.order = Date.now();
     return o;
   }
@@ -147,6 +150,24 @@
   function devInProgress(){
     if(!dev()) return [];
     return dev().colors().filter(c=>!['final','failed_stopped'].includes(c.stage));
+  }
+  // ----- bases (bases.js) -----
+  // A color's bases: real base records, or {name, unresolved} for an old base
+  // name that matches both Signature and Luxe.
+  const BD = () => window.baseData;
+  function basesOf(x){ return BD() ? BD().resolve(x) : (x.bases||[]).map(name=>({name, unresolved:true})); }
+  const baseKey = b => b.unresolved ? 'name:' + norm(b.name) : b.id;
+  const baseLabel = b => b.unresolved ? b.name : BD().label(b);
+  function baseNames(x){ return basesOf(x).map(baseLabel); }
+  // Material comes from the base(s); an offering not on a base keeps its own.
+  function materialOf(x){
+    const m = [...new Set(basesOf(x).filter(b=>!b.unresolved).map(b=>b.material))];
+    return m.length ? m.join(' / ') : (x.material || '');
+  }
+  // Finishes are chosen per color. Offerings saved before keep the finishes of their old texture rows.
+  function finishesOf(o){
+    if(Array.isArray(o.finishes)) return o.finishes;
+    return [...new Set((o.textures||[]).map(t=>t.finish).filter(Boolean))];
   }
 
   // ---------- storage ----------
@@ -208,6 +229,7 @@
               <button data-act="trash">Recently deleted (${offers.filter(o=>o.deletedAt).length})</button>
             </div>
           </div>
+          <button class="btn secondary" data-act="newBase">+ Add base</button>
           <button class="btn" data-act="new">+ New offering</button>
         </div>
       </div>
@@ -235,26 +257,33 @@
     }
     return `<div class="summary">
       ${card(L.length + devFinals().length,'Coating colors offered')}
-      ${card(L.reduce((a,o)=>a+o.textures.length,0),'Color + texture options')}
-      ${card(usedBases.size,'Base colors used')}
+      ${card(BD() ? BD().list().length : usedBases.size,'Base colors')}
       ${card(devInProgress().length,'Colors in development')}
       ${stockCards}
     </div>`;
   }
 
+  // Material and texture filters go by the base; search also matches base names.
+  function baseOk(b){
+    if(ui.material && !(b.unresolved || b.material === ui.material)) return false;
+    if(ui.texture && !(b.unresolved || (b.textures||[]).includes(ui.texture))) return false;
+    return true;
+  }
+  function onBaseOk(x){
+    const bs = basesOf(x);
+    if(ui.base && !bs.some(b=>baseKey(b)===ui.base)) return false;
+    if(!ui.material && !ui.texture) return true;
+    return bs.length ? bs.some(baseOk) : (!ui.material || materialOf(x) === ui.material) && !ui.texture;
+  }
   function matchesOffer(o){
-    if(ui.material && o.material !== ui.material) return false;
-    if(ui.texture && !o.textures.some(t=>t.texture===ui.texture)) return false;
-    if(ui.base && !o.bases.some(b=>norm(b)===norm(ui.base))) return false;
+    if(!onBaseOk(o)) return false;
     const q = norm(ui.q);
-    return !q || [o.color, o.pantone, o.material, o.notes, o.inventoryName, ...o.forTags, ...o.bases, ...o.textures.map(texLabel)].some(v=>norm(v).includes(q));
+    return !q || [o.color, o.pantone, materialOf(o), o.notes, o.inventoryName, ...o.forTags, ...baseNames(o), ...finishesOf(o)].some(v=>norm(v).includes(q));
   }
   function matchesDev(c){
-    if(ui.material && c.material !== ui.material) return false;
-    if(ui.texture && norm(c.texture) && !norm(c.texture).includes(norm(ui.texture))) return false;
-    if(ui.base && !c.bases.some(b=>norm(b)===norm(ui.base))) return false;
+    if(!onBaseOk(c)) return false;
     const q = norm(ui.q);
-    return !q || [c.name, c.pantone, c.material, ...c.forTags, ...c.bases].some(v=>norm(v).includes(q));
+    return !q || [c.name, c.pantone, materialOf(c), ...c.forTags, ...baseNames(c)].some(v=>norm(v).includes(q));
   }
 
   // ----- swatch-book layout: one row per base, compact tiles -----
@@ -271,27 +300,40 @@
   const TEX_SHORT = t => [t.finish === 'Matte' ? 'Matte' : '', t.texture].filter(Boolean).join(' ');
   const preview = {};   // offering id -> index of the texture shown on its swatch
 
+  // One row per base (e.g. Onyx Signature), shown even before any color is on it.
   function coatingHTML(){
-    const groups = new Map();
-    const add = (b, html) => { if(!groups.has(b)) groups.set(b, []); groups.get(b).push(html); };
-    const NONE = 'Base not set';
-    live().filter(matchesOffer).sort((a,b)=>a.order-b.order).forEach(o=>{
-      (o.bases.length ? o.bases : [NONE]).forEach(b=>add(b, offerTile(o)));
-    });
-    devFinals().filter(matchesDev).forEach(c=>(c.bases.length ? c.bases : [NONE]).forEach(b=>add(b, devFinalTile(c))));
-    if(ui.showDev) devInProgress().filter(matchesDev).forEach(c=>(c.bases.length ? c.bases : [NONE]).forEach(b=>add(b, devTile(c))));
-    const order = baseList();
-    const keys = [...groups.keys()].sort((a,b)=>{
-      if(a===NONE) return 1; if(b===NONE) return -1;
-      return (order.indexOf(a)+1||99) - (order.indexOf(b)+1||99);
-    });
+    const groups = new Map(), info = new Map();
+    const NONE = '__none__';
+    const add = (b, html) => {
+      const k = b ? baseKey(b) : NONE;
+      if(!groups.has(k)){ groups.set(k, []); info.set(k, b); }
+      groups.get(k).push(html);
+    };
+    const place = (x, html) => { const bs = basesOf(x).filter(b=>!ui.base || baseKey(b)===ui.base); (bs.length ? bs : [null]).forEach(b=>add(b, html)); };
+    live().filter(matchesOffer).sort((a,b)=>a.order-b.order).forEach(o=>place(o, offerTile(o)));
+    devFinals().filter(matchesDev).forEach(c=>place(c, devFinalTile(c)));
+    if(ui.showDev) devInProgress().filter(matchesDev).forEach(c=>place(c, devTile(c)));
+    // Empty bases show too, unless a search or a base filter narrows the page.
+    if(BD() && !ui.q) BD().list().filter(b=>baseOk(b) && (!ui.base || ui.base===b.id)).forEach(b=>{ if(!groups.has(b.id)){ groups.set(b.id, []); info.set(b.id, b); } });
+    const order = BD() ? BD().list().map(b=>b.id) : [];
+    const rank = k => k===NONE ? 1e6 : k.startsWith('name:') ? 1e5 : (order.indexOf(k)+1 || 9e4);
+    const keys = [...groups.keys()].sort((a,b)=>rank(a)-rank(b));
     const extra = unmatchedFinished();
+    const labelHTML = k => {
+      const b = info.get(k), n = groups.get(k).length;
+      if(k === NONE) return `<span class="so-row-base">Base not set</span><span class="dv-muted">${n} · pick a base with Edit</span>`;
+      if(b.unresolved) return `<span class="so-row-base">${esc(b.name)}</span><span class="dv-muted">${n} · Signature or Luxe? Pick the base with Edit</span>`;
+      return `<button class="so-row-base so-base-btn" data-act="editBase" data-b="${esc(b.id)}" title="Edit this base">${esc(b.name)}</button>
+        <span class="so-row-mat">${esc(b.material)}</span>
+        ${b.textures.length ? `<span class="so-row-tex">${b.textures.map(esc).join(' · ')}</span>` : '<span class="dv-muted">No textures set</span>'}
+        <span class="dv-muted">${n ? `${n} color${n===1?'':'s'}` : 'No colors yet'}</span>`;
+    };
     return `<section class="so-section">
-      <h2 class="so-h2">Coating colors <span class="dv-muted">click a swatch for details</span></h2>
+      <h2 class="so-h2">Coating colors <span class="dv-muted">by base · click a swatch for details, or a base name to edit it</span></h2>
       <div class="so-book">
       ${keys.length ? keys.map(k=>`
         <div class="so-row">
-          <div class="so-row-label"><span class="so-row-base">${esc(k)}</span><span class="dv-muted">${k===NONE ? '' : 'base · '}${groups.get(k).length}</span></div>
+          <div class="so-row-label">${labelHTML(k)}</div>
           <div class="so-tiles">${groups.get(k).join('')}</div>
         </div>`).join('') : `<div class="dv-empty">No coating colors match these filters.</div>`}
       </div>
@@ -303,21 +345,18 @@
   }
 
   function offerTile(o){
-    const i = Math.min(preview[o.id] || 0, Math.max(0, o.textures.length - 1));
-    const t = o.textures[i];
+    const f = finishesOf(o);
     const av = availShort(o.availability);
     return `<div class="so-tile" data-act="detail" data-id="${o.id}" title="${esc(o.color)} – click for details">
-      <div class="so-chip-sw ${texClass(t)}" style="background-color:${esc(o.hex||'#ddd')};color:${contrast(o.hex)}">
-        ${o.material === 'Luxe' ? '<span class="so-luxe">Luxe</span>' : ''}
-      </div>
+      <div class="so-chip-sw" style="background-color:${esc(o.hex||'#ddd')};color:${contrast(o.hex)}"></div>
       <div class="so-tile-name">${esc(o.color||'Untitled')}</div>
-      <div class="so-tile-tex">${o.textures.map((x,j)=>`<button class="so-tx ${j===i?'on':''}" data-act="tex" data-id="${o.id}" data-i="${j}">${esc(TEX_SHORT(x))}</button>`).join('')}</div>
-      <div class="so-av ${av.cls}"><span class="dot"></span>${esc(av.label)}</div>
+      <div class="so-tile-tex">${f.length ? f.map(x=>`<span class="so-tx">${esc(x)}</span>`).join('') : '<span class="dv-muted">Finish not set</span>'}</div>
+      ${SHOW_AVAIL ? `<div class="so-av ${av.cls}"><span class="dot"></span>${esc(av.label)}</div>` : ''}
     </div>`;
   }
   function devFinalTile(c){
     return `<div class="so-tile so-tile-new" data-act="detailDev" data-dev="${c.id}" title="${esc(c.name)} – click for details">
-      <div class="so-chip-sw ${texClass(parseTexture(c.texture))}" style="background-color:${esc(c.hex||'#ddd')}"><span class="so-newtag">New</span></div>
+      <div class="so-chip-sw" style="background-color:${esc(c.hex||'#ddd')}"><span class="so-newtag">New</span></div>
       <div class="so-tile-name">${esc(c.name)}</div>
       <div class="so-tile-tex"><span class="dv-muted">${c.forTags.map(esc).join(', ') || 'Approved'}</span></div>
       <div class="so-av new"><span class="dot"></span>Approved – add details</div>
@@ -350,18 +389,20 @@
     const av = availShort(o.availability);
     const tests = TEST_FIELDS.filter(f=>o[f.k]!=='' && o[f.k]!=null);
     const row = (k,v) => v ? `<div class="so-d-row"><span>${k}</span><span>${v}</span></div>` : '';
+    const bs = basesOf(o).filter(b=>!b.unresolved);
+    const tex = [...new Set(bs.flatMap(b=>b.textures))];
     return `<div class="so-detail">
-      <div class="so-d-swatches">${(o.textures.length ? o.textures : [null]).map(t=>`
-        <div><div class="so-chip-sw big ${texClass(t)}" style="background-color:${esc(o.hex||'#ddd')}"></div>
-        <div class="so-d-cap">${t ? esc(texLabel(t)) : 'No texture set'}</div></div>`).join('')}</div>
+      <div class="so-d-swatches"><div><div class="so-chip-sw big" style="background-color:${esc(o.hex||'#ddd')}"></div>
+        <div class="so-d-cap">${esc(finishesOf(o).join(' · ') || 'Finish not set')}</div></div></div>
       <div class="so-d-info">
-        ${row('Material', esc(o.material))}
+        ${row('Material', esc(materialOf(o)))}
         ${row('Pantone', esc(o.pantone))}
-        ${row('Base', o.bases.map(esc).join(' + ') || '<span class="dv-muted">Not set</span>')}
-        ${row('Textures', o.textures.map(t=>esc(texLabel(t))).join(', '))}
+        ${row('Base', baseNames(o).map(esc).join(' + ') || '<span class="dv-muted">Not set</span>')}
+        ${row('Textures', tex.length ? `${tex.map(esc).join(', ')} <span class="dv-muted">(from the base)</span>` : '')}
+        ${row('Finishes', finishesOf(o).map(esc).join(', ') || '<span class="dv-muted">Not set – add with Edit</span>')}
         ${row('For', o.forTags.map(esc).join(', '))}
         ${row('Tested by', partnersOf(o).length ? partnersOf(o).map(esc).join(', ') : '<span class="dv-muted">Not set – add it with Edit</span>')}
-        ${row('Availability', `<span class="so-av ${av.cls}"><span class="dot"></span>${esc(o.availability || 'Not set')}</span>`)}
+        ${SHOW_AVAIL ? row('Availability', `<span class="so-av ${av.cls}"><span class="dot"></span>${esc(o.availability || 'Not set')}</span>`) : ''}
         ${tests.length ? row('Test data', tests.map(f=>`${f.label} ${esc(o[f.k])}`).join(' · ')) : ''}
         ${row('Photos', o.photosUrl ? `<a href="${esc(o.photosUrl)}" target="_blank" rel="noopener">Open photos</a>` : '')}
         ${row('Notes', o.notes ? esc(o.notes) : '')}
@@ -376,7 +417,7 @@
         if(e.target === el || e.target.closest('[data-close]')) return el.classList.remove('open');
         const ed = e.target.closest('[data-edit]'); if(ed){ el.classList.remove('open'); openModal(byId(ed.dataset.edit), false); }
       }); }
-    el.innerHTML = `<div class="modal" style="max-width:620px"><h2>${esc(o.color)} <span class="dv-muted" style="font-family:Inter;font-size:13px">${esc(o.material)}</span></h2>
+    el.innerHTML = `<div class="modal" style="max-width:620px"><h2>${esc(o.color)} <span class="dv-muted" style="font-family:Inter;font-size:13px">${esc(materialOf(o))}</span></h2>
       ${detailHTML(o)}
       <div class="modal-actions"><button class="btn secondary" data-close>Close</button><button class="btn" data-edit="${o.id}">Edit</button></div></div>`;
     el.classList.add('open');
@@ -510,6 +551,8 @@
         document.querySelector('.tab-btn[data-view="dev2"]').click(); return;
       }
       case 'new': return openModal(null, true);
+      case 'newBase': return BD() && BD().open();
+      case 'editBase': return BD() && BD().open(BD().byId(btn.dataset.b));
       case 'adoptDev': return adoptDev(window.devData.colors().find(x=>x.id===btn.dataset.dev));
       case 'addFromInventory': {
         const o = Object.assign(blankOffer(), {color:btn.dataset.c, material:btn.dataset.m,
@@ -523,9 +566,10 @@
   }
   // A color approved in In Development becomes an offering, pre-filled from its final trial round.
   function adoptDev(c){
-    const o = Object.assign(blankOffer(), {color:c.name, material:c.material||'Signature', hex:c.hex, pantone:c.pantone,
-      bases:c.bases.slice(), forTags:c.forTags.slice(), partners: c.partner ? [c.partner] : [], photosUrl:c.photosUrl||'', devId:c.id, availability:c.availability||'',
-      textures:[{texture: parseTexture(c.texture).texture || 'Pebble', finish: c.finish==='Matte' ? 'Matte' : 'Satin'}]});
+    const o = Object.assign(blankOffer(), {color:c.name, material:materialOf(c)||'Signature', hex:c.hex, pantone:c.pantone,
+      bases:c.bases.slice(), baseIds: basesOf(c).filter(b=>!b.unresolved).map(b=>b.id),
+      forTags:c.forTags.slice(), partners: c.partner ? [c.partner] : [], photosUrl:c.photosUrl||'', devId:c.id, availability:c.availability||'',
+      textures:[], finishes: c.finish ? [c.finish] : []});
     const t = window.devData.finalShade(c);
     if(t) TEST_FIELDS.forEach(f=>{ o[f.k] = t[f.k] || ''; });
     return openModal(o, true);
@@ -565,9 +609,10 @@
       fillModal();
     });
     el.addEventListener('change', e=>{
-      if(e.target.id !== 'soAddPartner' || !e.target.value || e.target.value === '__new__') return;
+      if(!['soAddPartner','soAddFinish'].includes(e.target.id) || !e.target.value || e.target.value === '__new__') return;
       readModal();
-      if(!editing.partners.includes(e.target.value)) editing.partners.push(e.target.value);
+      const k = e.target.id === 'soAddPartner' ? 'partners' : 'finishes';
+      if(!editing[k].includes(e.target.value)) editing[k].push(e.target.value);
       fillModal();
     });
     el.addEventListener('input', e=>{
@@ -592,22 +637,21 @@
   }
   function fillModal(){
     const o = editing;
-    const bases = [...new Set([...baseList(), ...o.bases])];
+    const on = basesOf(o), onIds = on.filter(b=>!b.unresolved).map(b=>b.id), loose = on.filter(b=>b.unresolved);
+    const allBases = BD() ? BD().list() : [];
+    const fins = finishesOf(o);
     document.getElementById('soModalBody').innerHTML = `
       <div class="form-grid">
         <div class="form-field"><label>Color name</label><input id="soColor" value="${esc(o.color)}" placeholder="e.g. Aubergine"></div>
-        <div class="form-field"><label>Material</label><select id="soMaterial" ${LA('material','material')}>${LO('material', MATERIALS, o.material, null)}</select></div>
         <div class="form-field"><label>Pantone code</label><input id="soPantone" value="${esc(o.pantone)}"></div>
         <div class="form-field"><label>Swatch color</label><div class="hex-row">
           <input type="color" id="soHexPick" value="${/^#[0-9a-f]{6}$/i.test(o.hex)?esc(o.hex):'#B9A58C'}"><input id="soHex" value="${esc(o.hex)}"></div></div>
-        <div class="form-field full"><label>Textures &amp; finishes offered</label>
-          <div class="so-texedit">${o.textures.map((t,i)=>`<div class="so-texedit-row" data-i="${i}">
-            <select data-k="texture" ${LA('texture','texture')}>${LO('texture', TEXTURES, t.texture, null)}</select>
-            <select data-k="finish" ${LA('finish','finish')}>${LO('finish', FINISHES, t.finish, 'No finish set')}</select>
-            <button class="icon-btn" data-tx="del" data-i="${i}" title="Remove">✕</button></div>`).join('')}
-            <button class="linkish" data-tx="add">+ Add texture</button></div></div>
-        <div class="form-field full"><label>Base color</label><div class="dv-checks">
-          ${bases.map(b=>`<label><input type="checkbox" class="soBase" value="${esc(b)}" ${o.bases.includes(b)?'checked':''}> ${esc(b)}</label>`).join('')}</div></div>
+        <div class="form-field full"><label>Base</label><div class="dv-checks">
+          ${allBases.map(b=>`<label><input type="checkbox" class="soBase" value="${esc(b.id)}" ${onIds.includes(b.id)?'checked':''}> ${esc(BD().label(b))}</label>`).join('')}</div>
+          <span class="dv-hint">The base sets the material and textures.${loose.length ? ` <b>Was on ${loose.map(b=>esc(b.name)).join(', ')}: pick Signature or Luxe.</b>` : ''} A base that isn't listed can be added with <b>+ Add base</b> on the page.</span></div>
+        <div class="form-field full"><label>Finishes offered</label><div class="dv-checks">
+          ${[...new Set([...LG('finish', FINISHES), ...fins])].map(f=>`<label><input type="checkbox" class="soFinish" value="${esc(f)}" ${fins.includes(f)?'checked':''}> ${esc(f)}</label>`).join('')}
+          <select id="soAddFinish" title="Add a finish that isn't listed" ${LA('finish','finish')}><option value="">+ Another finish…</option><option value="__new__">+ Add new…</option></select></div></div>
         <div class="form-field"><label>For (brand or collection)</label><input id="soFor" value="${esc(o.forTags.join(', '))}" placeholder="Leave empty for general stock"></div>
         <div class="form-field"><label>Name in inventory sheet</label><input id="soInv" value="${esc(o.inventoryName)}" placeholder="Same as color name">
           <span class="dv-hint">Only if the sheet calls it something else</span></div>
@@ -615,7 +659,7 @@
           ${knownPartners(partnersOf(o)).map(p=>`<label><input type="checkbox" class="soPartner" value="${esc(p)}" ${partnersOf(o).includes(p)?'checked':''}> ${esc(p)}</label>`).join('')}
           <select id="soAddPartner" title="Add a partner that isn't listed" ${LA('partner','partner')}><option value="">+ Another partner…</option><option value="__new__">+ Add new…</option></select>
         </div><span class="dv-hint">Tick every partner that tested it. For one that isn't listed, use the <b>+ Another partner…</b> list.</span></div>
-        <div class="form-field full"><label>Availability</label><select id="soAvail" ${LA('availability','availability option')}>${LO('availability', AVAILABILITY, o.availability, 'Not set')}</select></div>
+        ${SHOW_AVAIL ? `<div class="form-field full"><label>Availability</label><select id="soAvail" ${LA('availability','availability option')}>${LO('availability', AVAILABILITY, o.availability, 'Not set')}</select></div>` : ''}
         ${TEST_FIELDS.map(f=>`<div class="form-field so-test"><label>${f.label}</label><input data-test="${f.k}" value="${esc(o[f.k])}"></div>`).join('')}
         <div class="form-field full"><label>Photos link (e.g. Dropbox)</label><input id="soPhotos" value="${esc(o.photosUrl)}" placeholder="https://"></div>
         <div class="form-field full"><label>Notes</label><textarea id="soNotes" rows="2">${esc(o.notes)}</textarea></div>
@@ -624,13 +668,21 @@
   function readModal(){
     const v = id => (document.getElementById(id) || {}).value || '';
     const o = editing;
-    o.color = v('soColor').trim(); o.material = v('soMaterial'); o.pantone = v('soPantone').trim(); o.hex = v('soHex').trim();
+    o.color = v('soColor').trim(); o.pantone = v('soPantone').trim(); o.hex = v('soHex').trim();
     o.forTags = v('soFor').split(',').map(s=>s.trim()).filter(Boolean);
-    o.inventoryName = v('soInv').trim(); o.availability = v('soAvail'); o.photosUrl = v('soPhotos').trim(); o.notes = v('soNotes');
-    o.bases = [...document.querySelectorAll('#soModal .soBase:checked')].map(x=>x.value);
+    o.inventoryName = v('soInv').trim(); if(SHOW_AVAIL) o.availability = v('soAvail'); o.photosUrl = v('soPhotos').trim(); o.notes = v('soNotes');
+    if(BD()){
+      // Base ids are saved; the names and material are kept in step for older views and the CSV.
+      const picked = [...document.querySelectorAll('#soModal .soBase:checked')].map(x=>BD().byId(x.value)).filter(Boolean);
+      const loose = basesOf(o).filter(b=>b.unresolved);
+      if(picked.length || !loose.length){
+        o.baseIds = picked.map(b=>b.id);
+        o.bases = [...new Set(picked.map(b=>b.name))];
+        if(picked.length) o.material = [...new Set(picked.map(b=>b.material))].join(' / ');
+      }
+    }
+    o.finishes = [...document.querySelectorAll('#soModal .soFinish:checked')].map(x=>x.value);
     if(document.querySelector('#soModal .so-partners')){ o.partners = [...document.querySelectorAll('#soModal .soPartner:checked')].map(x=>x.value); o.partnersSet = true; }
-    o.textures = [...document.querySelectorAll('#soModal .so-texedit-row')].map(r=>({
-      texture: r.querySelector('[data-k=texture]').value, finish: r.querySelector('[data-k=finish]').value}));
     document.querySelectorAll('#soModal [data-test]').forEach(inp=>{ o[inp.dataset.test] = inp.value.trim(); });
   }
   async function saveModal(){
@@ -648,7 +700,7 @@
   }
   async function deleteOffer(){
     const o = byId(editing.id);
-    if(!o || !confirm(`Delete ${o.material} ${o.color} from Stock Offerings? You can restore it from More → Recently deleted.`)) return;
+    if(!o || !confirm(`Delete ${o.color} from Stock Offerings? You can restore it from More → Recently deleted.`)) return;
     o.deletedAt = new Date().toISOString(); await save(o); closeModal(); render();
   }
   function openTrash(){
@@ -658,7 +710,7 @@
     const del = offers.filter(o=>o.deletedAt);
     el.innerHTML = `<div class="modal" style="max-width:520px"><h2>Recently deleted</h2>
       ${del.length ? `<div class="dv-trash">${del.map(o=>`<div class="dv-trash-row"><span class="dv-swatch sm" style="background:${esc(o.hex)}"></span>
-        <span><b>${esc(o.material)} ${esc(o.color)}</b></span><button class="btn secondary" data-restore="${o.id}">Restore</button></div>`).join('')}</div>`
+        <span><b>${esc(o.color)}</b> <span class="dv-muted">${esc(materialOf(o))}</span></span><button class="btn secondary" data-restore="${o.id}">Restore</button></div>`).join('')}</div>`
         : '<p class="dv-muted">Nothing has been deleted.</p>'}
       <div class="modal-actions"><button class="btn secondary" data-close>Close</button></div></div>`;
     el.classList.add('open');
@@ -670,12 +722,11 @@
   // ---------- CSV export ----------
   function exportCsv(){
     const q = v => `"${String(v==null?'':v).replace(/"/g,'""')}"`;
-    const rows = [['Material','Color','Texture','Finish','Pantone','Base','For','Tested by','Availability', ...(SHOW_STOCK ? ['Panels available','Sq ft available','To be inspected','Pending','Allocated'] : [])]];
-    live().sort((a,b)=>a.order-b.order).forEach(o=>o.textures.forEach(t=>{
-      const s = stockFor(o,t) || {};
-      rows.push([o.material,o.color,t.texture,t.finish,o.pantone,o.bases.join(' + '),o.forTags.join('; '),partnersOf(o).join('; '),o.availability,
-        ...(SHOW_STOCK ? [s.available??'', s.sqftAvailable!=null?Math.round(s.sqftAvailable):'', s.tbi??'', s.pending??'', s.allocated??''] : [])]);
-    }));
+    const rows = [['Color','Base','Material','Textures (from base)','Finishes','Pantone','For','Tested by']];
+    live().sort((a,b)=>a.order-b.order).forEach(o=>{
+      const tex = [...new Set(basesOf(o).filter(b=>!b.unresolved).flatMap(b=>b.textures))];
+      rows.push([o.color, baseNames(o).join(' + '), materialOf(o), tex.join('; '), finishesOf(o).join('; '), o.pantone, o.forTags.join('; '), partnersOf(o).join('; ')]);
+    });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob(['﻿' + rows.map(r=>r.map(q).join(',')).join('\r\n')], {type:'text/csv'}));
     a.download = `stock-offerings-${new Date().toISOString().slice(0,10)}.csv`;
@@ -851,7 +902,8 @@
     root.addEventListener('input', onInput);
     window.renderStock = render;
     // Read-only list of offerings, for picking a color on a partner job (dev.js).
-    window.stockData = { offers: () => offers.filter(o=>!o.deletedAt) };
+    window.stockData = { offers: () => offers.filter(o=>!o.deletedAt), finishes: o => finishesOf(o), material: x => materialOf(x) };
+    if(window.baseData) window.baseData.onChange(()=>{ render(); if(typeof window.renderDev === 'function') window.renderDev(); });
     render();
     load();
   }

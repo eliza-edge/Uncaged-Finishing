@@ -65,7 +65,7 @@
   const RESULTS = [{key:'', label:'Pending'}, {key:'done', label:'Complete'}, {key:'pass', label:'Passed'}, {key:'fail', label:'Failed'}];
   const UNITS = ['A4s','panels','sq ft','meters','yards'];
   const STEP_STATUSES = ['Not started','In progress','Complete','At risk','TBD'];
-  const FINISHES = ['Matte','Satin','Gloss','High gloss'];
+  const FINISHES = ['Satin','Matte','Gloss','High Gloss'];
   const MATERIALS = ['Luxe','Signature'];
   const BASE_FORMS = ['Full scale','Lab roll'];
   const AVAILABILITY = [
@@ -332,6 +332,17 @@
     return st.find(s=>s.id===c.finalStepId) || st.filter(s=>s.type==='trial').pop() || latestResult(c) || null;
   }
   function activeBases(){ return settings.baseColors.filter(b=>b.active).map(b=>b.name); }
+  // Bases live in bases.js (e.g. "Onyx Signature"). A color saved before then
+  // only has base names; baseData.resolve matches them by name and material.
+  const BD = () => window.baseData;
+  function basesOf(c){ return BD() ? BD().resolve(c) : (c.bases||[]).map(name=>({name, unresolved:true})); }
+  const bLabel = b => b.unresolved ? b.name : BD().label(b);
+  function baseLabels(c){ return basesOf(c).map(bLabel); }
+  // Textures a color can be tested on: its base's, or all of them with no base.
+  function texturesFor(c){
+    const t = [...new Set(basesOf(c).filter(b=>!b.unresolved).flatMap(b=>b.textures))];
+    return t.length ? t : DEV_TEXTURES;
+  }
   function allForTags(){
     const set = new Set();
     live().forEach(c=>c.forTags.forEach(t=>set.add(t)));
@@ -442,7 +453,7 @@
     if(!ui.stages.has(filterKey(c)) && !(ui.stages.has('final') && isApproved(c))) return false;
     const q = ui.q.trim().toLowerCase();
     if(!q) return true;
-    return [c.name, c.pantone, c.partner, c.material, c.finish, c.texture, c.notes, c.jobType, c.color, ...c.forTags, ...c.bases]
+    return [c.name, c.pantone, c.partner, c.material, c.finish, c.texture, c.notes, c.jobType, c.color, ...c.forTags, ...baseLabels(c)]
       .some(v => (v||'').toLowerCase().includes(q));
   }
   function groups(){
@@ -451,11 +462,11 @@
     const map = new Map();
     const NONE = ui.groupBy === 'base' ? 'No base set' : 'No partner set';
     list.forEach(c=>{
-      let keys = ui.groupBy==='base' ? c.bases : (c.partner ? [c.partner] : []);
+      let keys = ui.groupBy==='base' ? (isJob(c) ? [] : baseLabels(c)) : (c.partner ? [c.partner] : []);
       if(!keys.length) keys = [NONE];
       keys.forEach(k=>{ if(!map.has(k)) map.set(k, []); map.get(k).push(c); });
     });
-    const order = settings.baseColors.map(x=>x.name);
+    const order = BD() ? BD().list().map(b=>BD().label(b)) : settings.baseColors.map(x=>x.name);
     return [...map.entries()].sort((a,b)=>{
       if((a[0]===NONE) !== (b[0]===NONE)) return a[0]===NONE ? 1 : -1;
       if(ui.groupBy==='base') return (order.indexOf(a[0])+1||99) - (order.indexOf(b[0])+1||99);
@@ -467,7 +478,7 @@
       case 'color':    return (c.name||'').toLowerCase();
       case 'partner':  return (c.partner||'').toLowerCase();
       case 'project':  return (c.forTags[0]||'').toLowerCase();
-      case 'base':     return [c.bases.join(' + '), c.texture].filter(Boolean).join(' ').toLowerCase();
+      case 'base':     return [(isJob(c) ? [] : baseLabels(c)).join(' + '), c.texture].filter(Boolean).join(' ').toLowerCase();
       case 'stage':    return isJob(c) ? 100 + STEP_STATUSES.indexOf(c.status) : STAGES.findIndex(x=>x.key===c.stage);
       case 'progress': { if(isJob(c)) return (c.jobType||'').toLowerCase(); const s = currentStep(c); return s ? String(maxRound(c)).padStart(3,'0') + String(STEP_TYPES.findIndex(t=>t.key===s.type)).padStart(2,'0') : ''; }
       case 'job':      { if(isJob(c)) return c.dueDate || ''; const st = estStep(c); return (st && st.end) || ''; }
@@ -513,7 +524,7 @@
               <button data-act="exportJson">Export backup (.json)</button>
               <button data-act="exportCsv">Export steps for Excel (.csv)</button>
               <button data-act="import">Import from file…</button>
-              <button data-act="bases">Edit base color list</button>
+              <button data-act="bases">Base colors…</button>
               <button data-act="trash">Recently deleted (${colors.filter(c=>c.deletedAt).length})</button>
             </div>
           </div>
@@ -707,11 +718,11 @@
         <label class="dt-stockflag ${isApproved(c)?'on':''}" title="${c.stage==='final' ? 'Approved – final always counts as approved for our stock' : 'Also approved for our stock: it shows on Stock Offerings while it stays in this stage'}">
           <input type="checkbox" data-c="${c.id}" data-f="approvedStock" ${isApproved(c)?'checked':''} ${c.stage==='final'?'disabled':''}> Approved for our stock</label></td>
       <td>${c.forTags.length ? c.forTags.map(x=>`<span class="dv-tag">${esc(x)}</span>`).join(' ') : '<span class="dv-muted">—</span>'}</td>
-      <td>${c.bases.length ? `<b class="dt-base">${esc(c.bases.join(' + '))}</b>` : '<span class="dv-muted">Base not set</span>'}
-        <div><select class="dt-tex ${c.texture ? '' : 'unset'}" data-c="${c.id}" data-f="texture" data-fk="${esc(fk)}|texture" title="Texture it is being tested on" ${LA('texture','texture')}>
-          ${LO('texture', DEV_TEXTURES, c.texture, 'Texture?')}
+      <td>${basesOf(c).length ? `<b class="dt-base">${esc(baseLabels(c).join(' + '))}</b>${basesOf(c).some(b=>b.unresolved) ? `<div class="dv-muted" title="Pick Signature or Luxe with ✎">Signature or Luxe?</div>` : ''}` : '<span class="dv-muted">Base not set</span>'}
+        <div><select class="dt-tex ${c.texture ? '' : 'unset'}" data-c="${c.id}" data-f="texture" data-fk="${esc(fk)}|texture" title="Texture it is being tested on (the base's textures)" ${LA('texture','texture')}>
+          ${LO('texture', texturesFor(c), c.texture, 'Texture?')}
         </select></div>
-        ${[c.material, c.finish].filter(Boolean).length ? `<div class="dv-muted">${esc([c.material, c.finish].filter(Boolean).join(' · '))}</div>` : ''}</td>
+        ${c.finish ? `<div class="dv-muted">${esc(c.finish)}</div>` : ''}</td>
       <td class="dt-progcell">${progressHTML(c)}</td>
       ${jobCell(c, fk)}
       ${SHOW_FORECAST ? `<td class="dt-fc">
@@ -1054,7 +1065,7 @@
     document.getElementById('dvStepsHead').innerHTML = `<div class="st-head">
       <span class="dt-swatch" style="background:${esc(c.hex||'#ddd')}"></span>
       <div><h2>${esc(c.name)} <span class="dv-muted">progress</span></h2>
-      <div class="dv-muted">${esc([c.partner, c.forTags.join(', '), c.bases.join(' + '), c.texture].filter(Boolean).join(' · '))}</div></div></div>`;
+      <div class="dv-muted">${esc([c.partner, c.forTags.join(', '), baseLabels(c).join(' + '), c.texture].filter(Boolean).join(' · '))}</div></div></div>`;
     document.getElementById('dvStepsBody').innerHTML = `
       <datalist id="dvOwnerListSt">${owners.map(o=>`<option value="${esc(o)}">`).join('')}</datalist>
       <div class="st-list">${rd.length ? rd.map((s,i)=>{
@@ -1206,7 +1217,8 @@
   }
   function fillModal(){
     const c = editing;
-    const baseNames = [...new Set([...activeBases(), ...c.bases])];
+    const on = basesOf(c), onIds = on.filter(b=>!b.unresolved).map(b=>b.id), loose = on.filter(b=>b.unresolved);
+    const allBases = BD() ? BD().list() : [];
     document.getElementById('dvModalBody').innerHTML = `
       <datalist id="dvForList">${allForTags().map(t=>`<option value="${esc(t)}">`).join('')}</datalist>
       <datalist id="dvPartnerList">${allPartners().map(t=>`<option value="${esc(t)}">`).join('')}</datalist>
@@ -1218,13 +1230,13 @@
         <div class="form-field"><label>Project (brand or collection)</label>
           <input id="dvFor" list="dvForList" value="${esc(c.forTags.join(', '))}" placeholder="e.g. Reformation, Spring '27">
           <span class="dv-hint">Separate several with commas</span></div>
-        <div class="form-field"><label>Material</label><select id="dvMaterial" ${LA('material','material')}>${LO('material', MATERIALS, c.material, 'Not set')}</select></div>
         <div class="form-field"><label>Finish</label><select id="dvFinish" ${LA('finish','finish')}>${LO('finish', FINISHES, c.finish, 'Not set')}</select></div>
-        <div class="form-field full"><label>Base color</label><div class="dv-checks">
-          ${baseNames.map(b=>`<label><input type="checkbox" class="dvBase" value="${esc(b)}" ${c.bases.includes(b)?'checked':''}> ${esc(b)}</label>`).join('')}
-        </div></div>
+        <div class="form-field"></div>
+        <div class="form-field full"><label>Base</label><div class="dv-checks">
+          ${allBases.map(b=>`<label><input type="checkbox" class="dvBase" value="${esc(b.id)}" ${onIds.includes(b.id)?'checked':''}> ${esc(BD().label(b))}</label>`).join('')}
+        </div><span class="dv-hint">The base sets the material and textures.${loose.length ? ` <b>Was on ${loose.map(b=>esc(b.name)).join(', ')}: pick Signature or Luxe.</b>` : ''} New bases are added on Stock Offerings (<b>+ Add base</b>).</span></div>
         <div class="form-field"><label>Base used</label><select id="dvBaseForm" ${LA('baseForm','base type')}>${LO('baseForm', BASE_FORMS, c.baseForm, 'Not set')}</select></div>
-        <div class="form-field"><label>Texture tested on</label><select id="dvTexture" ${LA('texture','texture')}>${LO('texture', DEV_TEXTURES, c.texture, 'Not set')}</select></div>
+        <div class="form-field"><label>Texture tested on</label><select id="dvTexture" ${LA('texture','texture')}>${LO('texture', texturesFor(c), c.texture, 'Not set')}</select></div>
         <div class="form-field"><label>Partner (trial location)</label><input id="dvPartner" list="dvPartnerList" value="${esc(c.partner)}"></div>
         <div class="form-field"><label>Development stage</label><select id="dvStage">${STAGES.map(s=>`<option value="${s.key}" ${c.stage===s.key?'selected':''}>${esc(s.label)}</option>`).join('')}</select>
           <label class="dv-inline" style="margin-top:6px"><input type="checkbox" id="dvApproved" ${c.approvedStock?'checked':''}> Also approved for our stock (shows on Stock Offerings)</label></div>
@@ -1248,8 +1260,16 @@
     const c = editing;
     c.name = v('dvName').trim(); c.pantone = v('dvPantone').trim(); c.hex = v('dvHex').trim();
     c.forTags = v('dvFor').split(',').map(s=>s.trim()).filter(Boolean);
-    c.material = v('dvMaterial'); c.finish = v('dvFinish'); c.baseForm = v('dvBaseForm');
-    c.bases = [...document.querySelectorAll('#dvModal .dvBase:checked')].map(x=>x.value);
+    c.finish = v('dvFinish'); c.baseForm = v('dvBaseForm');
+    if(BD()){
+      // Base ids are saved; names and material are kept in step for exports and older views.
+      const picked = [...document.querySelectorAll('#dvModal .dvBase:checked')].map(x=>BD().byId(x.value)).filter(Boolean);
+      if(picked.length || !basesOf(c).some(b=>b.unresolved)){
+        c.baseIds = picked.map(b=>b.id);
+        c.bases = [...new Set(picked.map(b=>b.name))];
+        c.material = [...new Set(picked.map(b=>b.material))].join(' / ');
+      }
+    }
     if(SHOW_FORECAST){ c.forecastSqft = v('dvFcSqft') === '' ? '' : String(Math.max(0, Math.round(Number(v('dvFcSqft'))) || 0)); c.forecastQuarter = v('dvFcQ'); }   // hidden: keep what's saved
     c.texture = v('dvTexture').trim(); c.partner = v('dvPartner').trim(); c.stage = v('dvStage'); c.brandTarget = v('dvBrandTarget'); c.approvedStock = !!(document.getElementById('dvApproved')||{}).checked;
     c.availability = v('dvAvail'); c.photosUrl = v('dvPhotos').trim(); c.notes = v('dvNotes');
@@ -1292,7 +1312,10 @@
       out.push({name:String(name).trim(), hex, material:material||'', finish:finish||'', texture:texture||'', from});
     };
     const offers = window.stockData ? window.stockData.offers() : [];
-    offers.forEach(o=>{ const t = (o.textures||[])[0] || {}; add(o.color, o.hex, o.material, t.finish, t.texture, 'Stock offering'); });
+    const sd = window.stockData;
+    offers.forEach(o=>{ const t = (o.textures||[])[0] || {}; const f = sd && sd.finishes ? sd.finishes(o) : [t.finish];
+      const bt = basesOf(o).filter(b=>!b.unresolved).flatMap(b=>b.textures);
+      add(o.color, o.hex, sd && sd.material ? sd.material(o) : o.material, f[0], bt[0] || t.texture, 'Stock offering'); });
     liveColors().forEach(c=>add(c.name, c.hex, c.material, c.finish, c.texture, 'In development'));
     return out.sort((a,b)=>a.name.localeCompare(b.name));
   }
@@ -1423,6 +1446,19 @@
     });
   }
   function openBases(){
+    if(BD()){
+      const used = b => liveColors().filter(c=>basesOf(c).includes(b)).length;
+      dialog('Base colors', `
+        <p class="dv-muted">Each base is one color in one material. Click Edit to change its textures, Pantone or production facility.</p>
+        <div class="dv-trash">${BD().list().map(b=>`
+          <div class="dv-trash-row"><span><b>${esc(BD().label(b))}</b><br><span class="dv-muted">${esc(b.textures.join(' · ') || 'No textures set')} · ${used(b)} color(s) here</span></span>
+            <button class="btn secondary" data-editbase="${esc(b.id)}">Edit</button></div>`).join('')}</div>
+        <div style="margin-top:12px"><button class="btn" id="dvAddBase">+ Add base</button></div>`, el=>{
+        el.querySelectorAll('[data-editbase]').forEach(x=>x.addEventListener('click', ()=>{ el.classList.remove('open'); BD().open(BD().byId(x.dataset.editbase)); }));
+        el.querySelector('#dvAddBase').addEventListener('click', ()=>{ el.classList.remove('open'); BD().open(); });
+      });
+      return;
+    }
     const used = name => live().filter(c=>c.bases.includes(name)).length;
     dialog('Base color list', `
       <p class="dv-muted">Inactive base colors are hidden when adding colors, but colors already on them keep them.</p>
@@ -1459,7 +1495,7 @@
       'Phase','Round','Step','Details','Who','Start','Due','Days','Status','Result','Brand feedback','Brand comment', ...TEST_FIELDS.map(f=>f.label), 'Notes'];
     const rows = [head];
     liveColors().sort((a,b)=>a.order-b.order).forEach(c=>{
-      const base = [c.name,c.pantone,c.forTags.join('; '),c.material,c.bases.join(' + '),c.texture||'',c.finish,c.forecastSqft||'',c.forecastQuarter||'',c.partner,stageLabel(c)];
+      const base = [c.name,c.pantone,c.forTags.join('; '),c.material,baseLabels(c).join(' + '),c.texture||'',c.finish,c.forecastSqft||'',c.forecastQuarter||'',c.partner,stageLabel(c)];
       if(!c.steps.length) rows.push(base);
       c.steps.forEach(s=>rows.push([...base, phaseOf(s)==='rd'?'Development':'Brand / production', s.round||'', stepLabel(s), s.activity, s.owner, s.start, s.end, days(s), s.status,
         typeDef(s.type).result ? (RESULTS.find(r=>r.key===(s.result||''))||{}).label : '', s.type==='brand' ? feedbackLabel(s.brandFeedback) : '', s.brandNote||'',
